@@ -30,6 +30,8 @@ class YandexDeliveryClient:
         except Exception:
             data = {}
 
+        app_logger.info(f"Yandex API Response: {response.status_code} | size={len(response.content)} bytes")
+
         if response.status_code >= 400:
             raw_text = response.text
             # Если ответ — это HTML (SmartCaptcha / WAF блокировка)
@@ -56,6 +58,7 @@ class YandexDeliveryClient:
         return data
 
     async def _post(self, endpoint: str, data: dict) -> dict:
+        app_logger.info(f"Yandex API Request: POST {endpoint} | payload={data}")
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.post(
@@ -70,6 +73,7 @@ class YandexDeliveryClient:
                 raise
 
     async def _get(self, endpoint: str, params: Optional[dict] = None) -> dict:
+        app_logger.info(f"Yandex API Request: GET {endpoint} | params={params}")
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.get(
@@ -83,7 +87,7 @@ class YandexDeliveryClient:
                 app_logger.error(f"Network error while requesting Yandex: {str(exc)}")
                 raise
 
-    async def calculate_price(self, source: dict, destination: dict, items: List[dict]) -> dict:
+    async def calculate_price(self, source: dict, destination: dict, items: List[dict], **kwargs) -> dict:
         """
         Расчет стоимости доставки.
         """
@@ -92,6 +96,9 @@ class YandexDeliveryClient:
             "destination": destination,
             "items": items
         }
+        # Добавляем дополнительные параметры (например, tariff)
+        data.update(kwargs)
+        
         return await self._post("/api/b2b/platform/pricing-calculator", data)
 
     async def create_offer(
@@ -175,3 +182,13 @@ class YandexDeliveryClient:
         """
         params = {"request_id": request_id}
         return await self._get("/api/b2b/platform/request/history", params)
+
+    async def search_pickup_points(self, city: str, type: str = "pickup_point") -> dict:
+        """
+        Поиск пунктов выдачи заказов (ПВЗ).
+        """
+        data = {
+            "type": type,
+            "address_query": city
+        }
+        return await self._post("/api/b2b/platform/pickup-points/list", data)
