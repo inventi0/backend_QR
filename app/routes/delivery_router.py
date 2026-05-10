@@ -10,9 +10,10 @@ delivery_router = APIRouter(prefix="/delivery", tags=["delivery"])
 
 class DeliveryCalculateRequest(BaseModel):
     city: str = "Москва"
-    address: str
+    address: Optional[str] = None
+    destination_station_id: Optional[str] = None
     items: List[dict] # [{"weight": 0.5, "name": "Футболка", "quantity": 1}]
-    tariff: str = "time_interval"
+    tariff: str = "self_pickup"
 
 @delivery_router.post("/calculate")
 async def calculate_delivery(
@@ -47,23 +48,38 @@ async def calculate_delivery(
             }
         })
 
-    # Источник (ваш склад из .env)
+    # Источник (ваш склад)
+    source_id = os.getenv("YANDEX_DELIVERY_SOURCE_STATION_ID", "0004ccff-edea-46fa-a1c0-30c34178fb0c")
     source = {
-        "address": os.getenv("YANDEX_DELIVERY_SOURCE_ADDRESS", "Москва, ул. Красная сосна, 3")
+        "type": "platform_station",
+        "platform_station": {
+            "platform_id": source_id
+        }
     }
 
-    destination = {
-        "address": f"{req.city}, {req.address}"
-    }
+    if req.destination_station_id:
+        destination = {
+            "type": "platform_station",
+            "platform_station": {
+                "platform_id": req.destination_station_id
+            }
+        }
+    else:
+        destination = {
+            "type": "custom_location",
+            "custom_location": {
+                "details": {
+                    "full_address": f"{req.city}, {req.address}"
+                }
+            }
+        }
 
     try:
         resp = await client.calculate_price(
             source=source,
-            destination={
-                "address": f"{req.city}, {req.address}"
-            },
+            destination=destination,
             items=yandex_items,
-            tariff=req.tariff # ПЕРЕДАЕМ ТАРИФ
+            tariff=req.tariff
         )
         return resp
     except YandexDeliveryError as e:
