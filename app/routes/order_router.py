@@ -47,7 +47,8 @@ async def orders_create(
             contact_info=payload.contact_info, country=payload.country,
             city=payload.city, first_name=payload.first_name,
             last_name=payload.last_name, delivery_address=payload.delivery_address,
-            zip_code=payload.zip_code, use_yandex_delivery=payload.use_yandex_delivery
+            zip_code=payload.zip_code, use_yandex_delivery=payload.use_yandex_delivery,
+            destination_station_id=payload.destination_station_id
         )
         return order
     except Exception as e:

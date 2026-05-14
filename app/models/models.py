@@ -103,6 +103,7 @@ class Order(Base):
     yandex_status = Column(String, nullable=True)
     yandex_offer_id = Column(String, nullable=True)
     yandex_error = Column(String, nullable=True)
+    destination_station_id = Column(String, nullable=True)
     delivery_cost = Column(Integer, default=0)
 
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
