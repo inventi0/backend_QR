@@ -118,9 +118,8 @@ async def create_order(
     city: Optional[str] = None, first_name: Optional[str] = None,
     last_name: Optional[str] = None, delivery_address: Optional[str] = None,
     zip_code: Optional[str] = None,
-    use_yandex_delivery: bool = False,
     destination_station_id: Optional[str] = None,
-    for_myself: bool = True,
+    use_yandex_delivery: bool = False
 ) -> Order:
     """
     items: список (product_id, quantity). Создаёт заказ пользователя и позиции.
@@ -149,7 +148,8 @@ async def create_order(
         user_id=requester.id, status="pending", total_amount=0,
         contact_info=contact_info, country=country, city=city,
         first_name=first_name, last_name=last_name, 
-        delivery_address=delivery_address, zip_code=zip_code
+        delivery_address=delivery_address, zip_code=zip_code,
+        destination_station_id=destination_station_id
     )
     db.add(order)
     await db.flush()
@@ -183,14 +183,13 @@ async def create_order(
             total_weight_g = 0
             max_dx, max_dy, total_dz = 0, 0, 0
             
+            place_barcode = f"P{order.id}B1"
+            
             for pid, qty in merged.items():
                 prod = product_map[pid]
-                # Предположим усредненные параметры, если их нет в БД
-                # Вес в граммах (0.5 кг -> 500 г)
                 weight_g = 500 * qty
                 total_weight_g += weight_g
                 
-                # Размеры в см (dx=длина, dy=высота, dz=ширина)
                 dx, dy, dz = 30, 20, 2 * qty
                 max_dx = max(max_dx, dx)
                 max_dy = max(max_dy, dy)
@@ -200,7 +199,7 @@ async def create_order(
                     "count": qty,
                     "name": f"{prod.type} {prod.color} {prod.size}",
                     "article": f"sku-{prod.id}",
-                    "place_barcode": f"PLACE-{order.id}",
+                    "place_barcode": place_barcode,  # Ссылка на место
                     "physical_dims": {
                         "dx": dx,
                         "dy": dy,
@@ -208,14 +207,14 @@ async def create_order(
                         "weight_gross": int(weight_g)
                     },
                     "billing_details": {
-                        "unit_price": int((prod.price or 0) * 100), # в копейках
+                        "unit_price": int((prod.price or 0) * 100),
                         "assessed_unit_price": int((prod.price or 0) * 100),
                         "nds": 0
                     }
                 })
             
             yandex_places = [{
-                "barcode": f"PLACE-{order.id}",
+                "barcode": place_barcode,  # Тот же штрихкод места
                 "physical_dims": {
                     "dx": int(max_dx),
                     "dy": int(max_dy),
@@ -233,16 +232,13 @@ async def create_order(
                 "last_name": last_name or "",
                 "phone": clean_phone
             }
-
-            # Используем ПВЗ назначения или фолбэк на source
-            dest_station = destination_station_id or source_station_id
-
+            
             offer_resp = await client.create_offer(
                 source_station_id=source_station_id,
-                destination_station_id=dest_station,
+                destination_station_id=destination_station_id,
                 items=yandex_items,
-                places=yandex_places,
                 recipient_info=recipient_info,
+                places=yandex_places
             )
             
             offers = offer_resp.get("offers", [])
@@ -254,8 +250,15 @@ async def create_order(
                 # Берём первый подходящий оффер
                 selected_offer = offers[0]
                 offer_id = selected_offer["offer_id"]
-                price_kop = int(selected_offer["price"]["total"])
-                price_rub = price_kop // 100
+                
+                # В B2B Platform API используется ключ 'pricing'
+                pricing = selected_offer.get("pricing", {})
+                price_value = pricing.get("total") or pricing.get("total_with_vat") or "0"
+                
+                try:
+                    price_rub = int(float(str(price_value)))
+                except (ValueError, TypeError):
+                    price_rub = 0
                 
                 confirm_resp = await client.confirm_offer(offer_id)
                 

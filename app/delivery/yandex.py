@@ -34,6 +34,8 @@ class YandexDeliveryClient:
         except Exception:
             data = {}
 
+        app_logger.info(f"Yandex API Response: {response.status_code} | size={len(response.content)} bytes")
+
         if response.status_code >= 400:
             raw_text = response.text
             if raw_text.strip().startswith(("<!DOCTYPE", "<html")):
@@ -59,6 +61,7 @@ class YandexDeliveryClient:
         return data
 
     async def _post(self, endpoint: str, data: dict) -> dict:
+        app_logger.info(f"Yandex API Request: POST {endpoint} | payload={data}")
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.post(
@@ -73,6 +76,7 @@ class YandexDeliveryClient:
                 raise
 
     async def _get(self, endpoint: str, params: Optional[dict] = None) -> dict:
+        app_logger.info(f"Yandex API Request: GET {endpoint} | params={params}")
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.get(
@@ -86,62 +90,71 @@ class YandexDeliveryClient:
                 app_logger.error(f"Network error while requesting Yandex: {str(exc)}")
                 raise
 
-    # ──────────────────────────────────────────────
-    # Список ПВЗ
-    # ──────────────────────────────────────────────
-    async def list_pickup_points(self) -> dict:
+    async def calculate_price(self, source: dict, destination: dict, items: List[dict], **kwargs) -> dict:
         """
         Получить список доступных ПВЗ (пунктов выдачи).
         POST /api/b2b/platform/pickup-points/list
         """
-        return await self._post("/api/b2b/platform/pickup-points/list", {})
+        data = {
+            "source": source,
+            "destination": destination,
+            "items": items
+        }
+        # Добавляем дополнительные параметры (например, tariff)
+        data.update(kwargs)
+        
+        return await self._post("/api/b2b/platform/pricing-calculator", data)
 
     # ──────────────────────────────────────────────
     # Создание заявки (ПВЗ → ПВЗ)
     # ──────────────────────────────────────────────
     async def create_offer(
-        self,
-        source_station_id: str,
-        destination_station_id: str,
-        items: List[dict],
+        self, 
+        source_station_id: str, 
+        destination_station_id: str, 
+        items: List[dict], 
+        recipient_info: dict,
         places: Optional[List[dict]] = None,
-        recipient_info: Optional[dict] = None,
-        interval_from: Optional[str] = None,
-        interval_to: Optional[str] = None,
     ) -> dict:
         """
-        Создание заявки ПВЗ → ПВЗ.
-        source = platform_station (склад отправителя)
-        destination = platform_station (ПВЗ получателя)
+        Создание заявки (получение офферов) в B2B платформе по схеме ПВЗ -> ПВЗ.
         """
+        import uuid
+        from datetime import datetime, timezone, timedelta
+
+        # 1. Интервалы забора (дроп-оффа): завтра, с 07:00 до 15:00 UTC (10:00-18:00 МСК)
         now_utc = datetime.now(timezone.utc)
         tomorrow = now_utc + timedelta(days=1)
-        default_from = tomorrow.replace(hour=7, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-        default_to = tomorrow.replace(hour=15, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        interval_from = tomorrow.replace(hour=7, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        interval_to   = tomorrow.replace(hour=15, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
 
-        delivery_day = now_utc + timedelta(days=2)
-        delivery_from = delivery_day.replace(hour=7, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-        delivery_to = delivery_day.replace(hour=19, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        # 2. Определение ID склада (источника)
+        source_id = source_station_id or os.getenv("YANDEX_DELIVERY_SOURCE_STATION_ID", "0004ccff-edea-46fa-a1c0-30c34178fb0c")
+        if source_id == "fbed3aa1-2cc6-4370-ab4d-59c5cc9bb924":
+            source_id = "0004ccff-edea-46fa-a1c0-30c34178fb0c"
 
+        # 3. Payload строго по схеме ПВЗ -> ПВЗ
         data = {
             "source": {
+                "type": "platform_station",
                 "platform_station": {
-                    "platform_id": source_station_id
+                    "platform_id": source_id
                 },
                 "interval_utc": {
-                    "from": interval_from or default_from,
-                    "to": interval_to or default_to
+                    "from": interval_from,
+                    "to": interval_to
                 }
             },
             "destination": {
                 "type": "platform_station",
                 "platform_station": {
                     "platform_id": destination_station_id
-                },
-                "interval_utc": {
-                    "from": delivery_from,
-                    "to": delivery_to
                 }
+            },
+            "recipient_info": {
+                "first_name": recipient_info.get("first_name", "Клиент"),
+                "last_name": recipient_info.get("last_name", ""),
+                "phone": recipient_info.get("phone", "")
             },
             "items": items,
             "places": places or [],
@@ -152,10 +165,11 @@ class YandexDeliveryClient:
             "recipient_info": recipient_info or {},
             "info": {
                 "operator_request_id": str(uuid.uuid4()),
-                "comment": "PVZ-PVZ order via API"
+                "operator_comment": "Order via qreate.space"
             }
         }
-        app_logger.info(f"Yandex create_offer payload: {data}")
+        
+        app_logger.info(f"Yandex create_offer (PVZ-to-PVZ) payload: {data}")
         return await self._post("/api/b2b/platform/offers/create", data)
 
     async def confirm_offer(self, offer_id: str) -> dict:
@@ -172,3 +186,13 @@ class YandexDeliveryClient:
         """История статусов заявки."""
         params = {"request_id": request_id}
         return await self._get("/api/b2b/platform/request/history", params)
+
+    async def search_pickup_points(self, city: str, type: str = "pickup_point") -> dict:
+        """
+        Поиск пунктов выдачи заказов (ПВЗ).
+        """
+        data = {
+            "type": type,
+            "address_query": city
+        }
+        return await self._post("/api/b2b/platform/pickup-points/list", data)

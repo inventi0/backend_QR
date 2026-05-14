@@ -48,7 +48,6 @@ async def products_list(
     color: Optional[str] = Query(default=None, description="Фильтр по цвету (например, 'Белый')"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -68,7 +67,6 @@ async def products_list(
 @products_router.get("/{product_id}", response_model=ProductOut)
 async def product_get(
     product_id: int,
-    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:

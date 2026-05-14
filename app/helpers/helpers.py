@@ -42,7 +42,13 @@ def _build_s3_client_if_possible() -> Optional[S3Client]:
     endpoint_url = os.getenv("S3_ENDPOINT_URL")
     bucket_name = os.getenv("S3_BUCKET_NAME")
 
+    # Если ключи не заданы или являются заглушками из .env.example
+    placeholders = {"your-access-key-here", "your-secret-key-here", "your-bucket-name"}
+    
     if not (access_key and secret_key and endpoint_url and bucket_name):
+        return None
+        
+    if access_key in placeholders or secret_key in placeholders or bucket_name in placeholders:
         return None
 
     return S3Client(

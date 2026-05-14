@@ -26,7 +26,6 @@ class OrderCreateIn(BaseModel):
     delivery_address: Optional[str] = None
     zip_code: Optional[str] = None
     use_yandex_delivery: bool = False
-    # ПВЗ назначения (platform_id из Яндекс Доставки)
     destination_station_id: Optional[str] = None
 
 class OrderDeliveryUpdateIn(BaseModel):
@@ -69,6 +68,7 @@ class OrderOut(BaseModel):
     yandex_status: Optional[str] = None
     yandex_offer_id: Optional[str] = None
     yandex_error: Optional[str] = None
+    destination_station_id: Optional[str] = None
     delivery_cost: conint(ge=0) = 0
     
     items: List[OrderItemOut]
