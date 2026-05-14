@@ -1,13 +1,23 @@
 import os
-from typing import List, Optional, Union
+import qrcode
+from io import BytesIO
+from datetime import datetime
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models.models import User
+from app.models.models import Product, User
 from app.routes.dependecies import current_user, current_superuser
-from app.schemas.product_schemas import ProductOut, ProductUpdateIn
+from app.schemas.product_schemas import (
+    MyProductOut,
+    ProductActivationOut,
+    ProductOut,
+    ProductUpdateIn,
+)
 from app.helpers.product_helpers import (
     list_products,
     get_product_by_id,
@@ -150,3 +160,167 @@ async def product_delete(
         return
     except Exception as e:
         raise handle_error(e, app_logger, "product_delete")
+
+
+# ─── QR generation for physical products ─────────────────────────────────────
+
+
+@products_router.post("/{product_id}/generate-qr")
+async def generate_product_qr_code(
+    product_id: int,
+    base_url: Optional[str] = Query(default=None, description="Origin фронтенда, например http://192.168.0.100:5173"),
+    user: User = Depends(current_superuser),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Генерирует PNG с QR-кодом для физической футболки.
+    QR ведёт на /activate/{activation_code} — страницу привязки к профилю.
+    base_url передаётся с фронта (window.location.origin), чтобы QR работал
+    в любой среде: localhost, IP в локалке, продакшн-домен.
+    Возвращает PNG напрямую (для показа и печати в админке).
+    """
+    try:
+        product = await get_product_by_id(db, product_id)
+
+        resolved_base = (
+            base_url.rstrip("/")
+            if base_url
+            else os.getenv("PUBLIC_FRONTEND_BASE_URL", "").rstrip("/")
+        )
+        activate_url = f"{resolved_base}/activate/{product.activation_code}"
+
+        qr_obj = qrcode.QRCode(
+            version=1,
+            error_correction=qrcode.constants.ERROR_CORRECT_H,
+            box_size=10,
+            border=4,
+        )
+        qr_obj.add_data(activate_url)
+        qr_obj.make(fit=True)
+        img = qr_obj.make_image(fill_color="black", back_color="white").convert("RGB")
+
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+
+        return StreamingResponse(
+            buf,
+            media_type="image/png",
+            headers={
+                "Content-Disposition": f"inline; filename=qr_product_{product_id}.png",
+                "X-Activation-Code": product.activation_code,
+                "X-Activate-URL": activate_url,
+            },
+        )
+    except Exception as e:
+        raise handle_error(e, app_logger, "generate_product_qr_code")
+
+
+# ─── Activation / Claim endpoints ────────────────────────────────────────────
+
+
+@products_router.get("/activate/{code}", response_model=ProductActivationOut)
+async def get_product_by_activation_code(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Публичный эндпоинт. Вызывается при первом и последующих сканированиях QR.
+    Возвращает инфо о футболке + статус привязки (и данные владельца, если привязана).
+    """
+    try:
+        product: Product | None = await db.scalar(
+            select(Product).where(Product.activation_code == code)
+        )
+        if not product:
+            raise HTTPException(status_code=404, detail="Футболка с таким кодом не найдена")
+
+        owner_username: str | None = None
+        owner_avatar: str | None = None
+        if product.claimed_by:
+            owner_username = product.claimed_by.username
+            owner_avatar = product.claimed_by.img_url
+
+        return ProductActivationOut(
+            id=product.id,
+            type=product.type,
+            size=product.size,
+            color=product.color,
+            description=product.description,
+            img_url=product.img_url,
+            activation_code=product.activation_code,
+            is_claimed=product.claimed_by_user_id is not None,
+            claimed_by_user_id=product.claimed_by_user_id,
+            owner_username=owner_username,
+            owner_avatar=owner_avatar,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise handle_error(e, app_logger, "get_product_by_activation_code")
+
+
+@products_router.post(
+    "/activate/{code}/claim",
+    response_model=ProductActivationOut,
+    status_code=status.HTTP_200_OK,
+)
+async def claim_product(
+    code: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Привязывает физическую футболку к профилю авторизованного пользователя.
+    Можно вызвать только один раз — повторная попытка вернёт 409.
+    """
+    try:
+        product: Product | None = await db.scalar(
+            select(Product).where(Product.activation_code == code)
+        )
+        if not product:
+            raise HTTPException(status_code=404, detail="Футболка с таким кодом не найдена")
+        if product.claimed_by_user_id is not None:
+            raise HTTPException(status_code=409, detail="Эта футболка уже привязана к другому профилю")
+
+        product.claimed_by_user_id = user.id
+        product.claimed_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(product)
+
+        return ProductActivationOut(
+            id=product.id,
+            type=product.type,
+            size=product.size,
+            color=product.color,
+            description=product.description,
+            img_url=product.img_url,
+            activation_code=product.activation_code,
+            is_claimed=True,
+            claimed_by_user_id=user.id,
+            owner_username=user.username,
+            owner_avatar=user.img_url,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise handle_error(e, app_logger, "claim_product")
+
+
+@products_router.get("/my-products", response_model=List[MyProductOut])
+async def list_my_products(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Возвращает список футболок, привязанных к текущему пользователю."""
+    try:
+        rows = (
+            await db.scalars(
+                select(Product)
+                .where(Product.claimed_by_user_id == user.id)
+                .order_by(Product.claimed_at.desc())
+            )
+        ).all()
+        return rows
+    except Exception as e:
+        raise handle_error(e, app_logger, "list_my_products")

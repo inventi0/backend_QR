@@ -94,6 +94,7 @@ async def create_product(
         description=description,
         qr_id=qr.id,
         price=price,
+        activation_code=uuid.uuid4().hex,
     )
     db.add(product)
     await db.flush()

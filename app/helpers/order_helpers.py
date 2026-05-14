@@ -118,7 +118,9 @@ async def create_order(
     city: Optional[str] = None, first_name: Optional[str] = None,
     last_name: Optional[str] = None, delivery_address: Optional[str] = None,
     zip_code: Optional[str] = None,
-    use_yandex_delivery: bool = False
+    use_yandex_delivery: bool = False,
+    destination_station_id: Optional[str] = None,
+    for_myself: bool = True,
 ) -> Order:
     """
     items: список (product_id, quantity). Создаёт заказ пользователя и позиции.
@@ -198,6 +200,7 @@ async def create_order(
                     "count": qty,
                     "name": f"{prod.type} {prod.color} {prod.size}",
                     "article": f"sku-{prod.id}",
+                    "place_barcode": f"PLACE-{order.id}",
                     "physical_dims": {
                         "dx": dx,
                         "dy": dy,
@@ -212,6 +215,7 @@ async def create_order(
                 })
             
             yandex_places = [{
+                "barcode": f"PLACE-{order.id}",
                 "physical_dims": {
                     "dx": int(max_dx),
                     "dy": int(max_dy),
@@ -224,22 +228,21 @@ async def create_order(
             raw_phone = contact_info if (contact_info and contact_info.startswith("+")) else "+79991234567"
             clean_phone = "+" + "".join(c for c in raw_phone if c.isdigit())
 
-            destination = {
-                "address": delivery_address,
-                "city": city or "Москва",
-                "contact": {
-                    "first_name": first_name or requester.username,
-                    "last_name": last_name or "",
-                    "phone": clean_phone
-                }
+            recipient_info = {
+                "first_name": first_name or requester.username,
+                "last_name": last_name or "",
+                "phone": clean_phone
             }
-            
+
+            # Используем ПВЗ назначения или фолбэк на source
+            dest_station = destination_station_id or source_station_id
+
             offer_resp = await client.create_offer(
                 source_station_id=source_station_id,
-                destination=destination,
+                destination_station_id=dest_station,
                 items=yandex_items,
                 places=yandex_places,
-                last_mile_policy="time_interval" # Доставка до двери
+                recipient_info=recipient_info,
             )
             
             offers = offer_resp.get("offers", [])
@@ -271,6 +274,15 @@ async def create_order(
             app_logger.error(f"Unexpected error creating Yandex delivery for order {order.id}: {str(e)}")
             order.yandex_error = f"Системная ошибка: {str(e)}"
             order.status = "cancelled"  # Неизвестная ошибка — тоже в отказ
+
+    # Если покупка "для себя" — сразу привязываем продукты к покупателю
+    if for_myself:
+        from datetime import datetime as _dt
+        for pid in merged.keys():
+            prod = product_map[pid]
+            if prod.claimed_by_user_id is None:
+                prod.claimed_by_user_id = requester.id
+                prod.claimed_at = _dt.utcnow()
 
     await db.commit()
 

@@ -60,6 +60,13 @@ class User(SQLAlchemyBaseUserTable[int], Base):
         cascade="all, delete-orphan",
     )
 
+    claimed_products = relationship(
+        "Product",
+        back_populates="claimed_by",
+        foreign_keys="Product.claimed_by_user_id",
+        lazy="selectin",
+    )
+
 
 async def get_user_db(session: AsyncSession = Depends(get_db)):
     yield SQLAlchemyUserDatabase(session, User)
@@ -75,10 +82,25 @@ class Product(Base):
     img_url = Column(String)
     price = Column(Integer)
 
+    # Уникальный код активации, вшитый в QR на физической футболке
+    activation_code = Column(String, unique=True, nullable=True, index=True)
+    # Пользователь, который привязал эту футболку к своему профилю
+    claimed_by_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    claimed_at = Column(DateTime, nullable=True)
+
     qr_id = Column(Integer, ForeignKey("qrcodes.id"), nullable=True)
     qr = relationship("QRCode", back_populates="products", lazy="selectin")
 
     order_items = relationship("OrderItem", back_populates="product")
+
+    claimed_by = relationship(
+        "User",
+        back_populates="claimed_products",
+        foreign_keys=[claimed_by_user_id],
+        lazy="selectin",
+    )
 
 
 class Order(Base):

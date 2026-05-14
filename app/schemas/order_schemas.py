@@ -11,7 +11,12 @@ class OrderItemCreateIn(BaseModel):
 
 class OrderCreateIn(BaseModel):
     items: List[OrderItemCreateIn] = Field(..., min_items=1)
-    
+
+    # Покупка для себя (True) или в подарок (False).
+    # Если True — все продукты из заказа сразу привязываются к покупателю.
+    # Если False — продукты остаются свободными; получатель сканирует QR на футболке.
+    for_myself: bool = True
+
     # Delivery info
     contact_info: Optional[str] = None
     country: Optional[str] = None
@@ -21,6 +26,8 @@ class OrderCreateIn(BaseModel):
     delivery_address: Optional[str] = None
     zip_code: Optional[str] = None
     use_yandex_delivery: bool = False
+    # ПВЗ назначения (platform_id из Яндекс Доставки)
+    destination_station_id: Optional[str] = None
 
 class OrderDeliveryUpdateIn(BaseModel):
     contact_info: Optional[str] = None

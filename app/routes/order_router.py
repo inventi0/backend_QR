@@ -47,7 +47,9 @@ async def orders_create(
             contact_info=payload.contact_info, country=payload.country,
             city=payload.city, first_name=payload.first_name,
             last_name=payload.last_name, delivery_address=payload.delivery_address,
-            zip_code=payload.zip_code, use_yandex_delivery=payload.use_yandex_delivery
+            zip_code=payload.zip_code, use_yandex_delivery=payload.use_yandex_delivery,
+            destination_station_id=payload.destination_station_id,
+            for_myself=payload.for_myself,
         )
         return order
     except Exception as e:
@@ -210,5 +212,20 @@ async def orders_sync_delivery_status(
     try:
         order = await sync_order_delivery_status(db, user, order_id)
         return order
+    except Exception as e:
+        raise handle_error(e, app_logger, "orders_sync_delivery_status")
+
+
+# ─── Список ПВЗ (пунктов выдачи) ───
+@orders_router.get("/delivery/pickup-points")
+async def delivery_pickup_points(
+    user: User = Depends(current_user),
+):
+    """Получить список доступных ПВЗ Яндекс Доставки."""
+    try:
+        from app.delivery.yandex import YandexDeliveryClient
+        client = YandexDeliveryClient()
+        data = await client.list_pickup_points()
+        return data
     except Exception as e:
         raise handle_error(e, app_logger, "orders_sync_delivery_status")
