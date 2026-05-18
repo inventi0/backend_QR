@@ -41,25 +41,27 @@ async def register_with_avatar(
     email: EmailStr = Form(...),
     username: str = Form(...),
     password: str = Form(...),
-    avatar: UploadFile = File(...),
+    avatar: Optional[UploadFile] = File(None),
     base_url: Optional[str] = Form(None),
     user_manager = Depends(get_user_manager),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Регистрация с обязательным аватаром (multipart/form-data).
+    Регистрация с необязательным аватаром (multipart/form-data).
     Создаёт пользователя через UserManager.create (что запустит on_after_register → Editor+QR),
-    затем загружает файл в S3 и проставляет user.img_url.
+    затем загружает файл в S3 (если передан) и проставляет user.img_url.
     """
     user_create = UserCreate(email=email, username=username, password=password)
     created_user: fu_models.UP = await user_manager.create(user_create, safe=False, base_url=base_url)
 
-    session = getattr(user_manager.user_db, "session", db)
+    if avatar and avatar.filename:
+        session = getattr(user_manager.user_db, "session", db)
+        try:
+            s3 = _s3_or_500()
+            await set_user_avatar(session, s3, created_user, avatar)
+        except Exception as e:
+            app_logger.error(f"Failed to set avatar during registration: {e}")
 
-    s3 = _s3_or_500()
-    await set_user_avatar(session, s3, created_user, avatar)
-
-    return created_user
     return created_user
 
 
